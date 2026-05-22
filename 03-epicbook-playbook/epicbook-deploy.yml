@@ -1,0 +1,142 @@
+---
+# epicbook-deploy.yml
+# Full EpicBook Node.js application deployment on Ubuntu
+
+- name: Play 1 — System preparation
+  hosts: web
+  become: true
+  tasks:
+    - name: Update apt cache and upgrade packages
+      apt:
+        upgrade: dist
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install required system packages
+      apt:
+        name:
+          - git
+          - curl
+          - nginx
+          - mysql-client
+        state: present
+
+- name: Play 2 — Install Node.js (via NodeSource)
+  hosts: web
+  become: true
+  tasks:
+    - name: Download NodeSource setup script
+      get_url:
+        url: https://deb.nodesource.com/setup_18.x
+        dest: /tmp/nodesource_setup.sh
+        mode: '0755'
+
+    - name: Run NodeSource setup script
+      command: bash /tmp/nodesource_setup.sh
+      args:
+        creates: /etc/apt/sources.list.d/nodesource.list
+
+    - name: Install Node.js
+      apt:
+        name: nodejs
+        state: present
+        update_cache: yes
+
+    - name: Verify Node.js version
+      command: node -v
+      register: node_version
+      changed_when: false
+
+    - name: Print Node.js version
+      debug:
+        msg: "Node.js installed: {{ node_version.stdout }}"
+
+- name: Play 3 — Deploy EpicBook application
+  hosts: web
+  become: true
+  vars:
+    app_dir: /opt/epicbook
+    app_user: www-data
+  tasks:
+    - name: Clone EpicBook repository
+      git:
+        repo: https://github.com/pravinmishraaws/epicbook.git
+        dest: "{{ app_dir }}"
+        version: main
+        force: yes
+
+    - name: Install npm dependencies
+      npm:
+        path: "{{ app_dir }}"
+        state: present
+
+    - name: Set application directory ownership
+      file:
+        path: "{{ app_dir }}"
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        recurse: yes
+
+    - name: Deploy environment file
+      template:
+        src: env.j2
+        dest: "{{ app_dir }}/.env"
+        owner: "{{ app_user }}"
+        mode: '0600'
+
+- name: Play 4 — Configure Nginx reverse proxy
+  hosts: web
+  become: true
+  tasks:
+    - name: Deploy Nginx vhost configuration
+      copy:
+        content: |
+          server {
+              listen 80;
+              server_name _;
+
+              location / {
+                  proxy_pass http://127.0.0.1:3000;
+                  proxy_http_version 1.1;
+                  proxy_set_header Upgrade $http_upgrade;
+                  proxy_set_header Connection 'upgrade';
+                  proxy_set_header Host $host;
+                  proxy_cache_bypass $http_upgrade;
+              }
+          }
+        dest: /etc/nginx/conf.d/epicbook.conf
+        mode: '0644'
+      notify: Reload nginx
+
+    - name: Remove default Nginx site
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload nginx
+
+    - name: Validate Nginx configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Enable and start Nginx
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Reload nginx
+      service:
+        name: nginx
+        state: reloaded
+
+- name: Play 5 — Verify deployment
+  hosts: web
+  tasks:
+    - name: HTTP health check
+      uri:
+        url: "http://{{ ansible_host }}"
+        status_code: 200
+      delegate_to: localhost
+      retries: 5
+      delay: 5

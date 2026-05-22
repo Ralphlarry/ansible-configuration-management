@@ -1,0 +1,97 @@
+---
+# nginx-deploy.yml
+# Multi-play playbook: system update → install Nginx → deploy content → verify
+
+- name: Play 1 — System update
+  hosts: web
+  become: true
+  tasks:
+    - name: Update all packages (Amazon Linux)
+      yum:
+        name: "*"
+        state: latest
+      when: ansible_os_family == "RedHat"
+
+    - name: Update all packages (Ubuntu/Debian)
+      apt:
+        upgrade: dist
+        update_cache: yes
+      when: ansible_os_family == "Debian"
+
+- name: Play 2 — Install and start Nginx
+  hosts: web
+  become: true
+  tasks:
+    - name: Install Nginx (Amazon Linux)
+      yum:
+        name: nginx
+        state: present
+      when: ansible_os_family == "RedHat"
+
+    - name: Install Nginx (Ubuntu)
+      apt:
+        name: nginx
+        state: present
+        update_cache: yes
+      when: ansible_os_family == "Debian"
+
+    - name: Enable and start Nginx
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Reload nginx
+      service:
+        name: nginx
+        state: reloaded
+
+- name: Play 3 — Deploy web content
+  hosts: web
+  become: true
+  tasks:
+    - name: Deploy index.html
+      copy:
+        content: |
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+              <meta charset="UTF-8">
+              <title>Ansible Deployed</title>
+          </head>
+          <body>
+              <h1>Deployed by Ansible — {{ inventory_hostname }}</h1>
+          </body>
+          </html>
+        dest: /usr/share/nginx/html/index.html
+        mode: '0644'
+        owner: root
+        group: root
+      notify: Reload nginx
+
+  handlers:
+    - name: Reload nginx
+      service:
+        name: nginx
+        state: reloaded
+
+- name: Play 4 — Verify deployment
+  hosts: web
+  tasks:
+    - name: Check Nginx is running
+      command: systemctl is-active nginx
+      register: nginx_status
+      changed_when: false
+
+    - name: Assert Nginx is active
+      assert:
+        that: nginx_status.stdout == "active"
+        fail_msg: "Nginx is not running on {{ inventory_hostname }}"
+        success_msg: "Nginx is active on {{ inventory_hostname }}"
+
+    - name: HTTP health check
+      uri:
+        url: "http://{{ ansible_host }}"
+        status_code: 200
+      delegate_to: localhost
